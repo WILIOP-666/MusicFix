@@ -27,10 +27,12 @@ local assetNameCache = {}
 
 local queue = {}
 local sound = nil
+local soundEndedConnection = nil
 local skipVotes = {}
 local currentSongId = nil
 local currentPlayingUid = nil
 local uidCounter = 0
+local isPlayingSong = false
 
 -- ✅ EDIT LAGU DI SINI (HANYA 1 TEMPAT!)
 local GROUPS = {
@@ -207,33 +209,62 @@ local function nextRandomSong()
 end
 
 local function playSong(entry)
-	if sound then sound:Stop(); sound:Destroy() end
-	
+	-- 🔒 Prevent concurrent playSong calls
+	if isPlayingSong then
+		warn("[ChipperMusic] playSong already in progress, skipping duplicate call")
+		return
+	end
+	isPlayingSong = true
+
+	-- 🧹 Cleanup old sound and connections
+	if soundEndedConnection then
+		soundEndedConnection:Disconnect()
+		soundEndedConnection = nil
+	end
+
+	if sound then
+		pcall(function() sound:Stop() end)
+		pcall(function() sound:Destroy() end)
+		sound = nil
+	end
+
+	-- 🎵 Create new sound
 	sound = Instance.new("Sound")
 	sound.Name = "ChipperMusicSound"
 	sound.SoundId = "rbxassetid://" .. entry.id
 	sound.Volume = 0.3
 	sound.Parent = Workspace
-	
+
 	currentSongId = entry.id
 	currentPlayingUid = entry.uid
 	skipVotes = {}
-	
+
 	if entry.status ~= "verified" then
 		entry.status = "verified"
 	end
-	
+
 	broadcastStatus()
-	
+
 	local ok = pcall(function() sound:Play() end)
 	task.wait(0.5)
-	
-	if not ok or not sound.IsLoaded or sound.TimeLength == 0 then
+
+	-- ❌ Check if song failed to load
+	if not ok or not sound or not sound.IsLoaded or sound.TimeLength == 0 then
+		-- Cleanup failed sound
+		if sound then
+			pcall(function() sound:Stop() end)
+			pcall(function() sound:Destroy() end)
+			sound = nil
+		end
+
 		if currentPlayingUid then
 			removeFromQueueByUid(currentPlayingUid)
 		end
+
+		isPlayingSong = false
 		broadcastStatus()
-		
+
+		-- Play next song
 		if #queue > 0 then
 			playSong(queue[1])
 		else
@@ -246,7 +277,8 @@ local function playSong(entry)
 		end
 		return
 	end
-	
+
+	-- 📝 Fetch real song name in background
 	task.spawn(function()
 		if not assetNameCache[tonumber(entry.id)] then
 			local ok2, data = pcall(function() return MarketplaceService:GetProductInfo(tonumber(entry.id), Enum.InfoType.Asset) end)
@@ -260,14 +292,24 @@ local function playSong(entry)
 			end
 		end
 	end)
-	
+
 	broadcastStatus()
-	
-	sound.Ended:Connect(function()
+
+	-- 🎧 Setup sound.Ended listener (only once!)
+	soundEndedConnection = sound.Ended:Connect(function()
+		isPlayingSong = false
+
 		if currentPlayingUid then
 			removeFromQueueByUid(currentPlayingUid)
 		end
-		
+
+		-- Disconnect this connection since song ended
+		if soundEndedConnection then
+			soundEndedConnection:Disconnect()
+			soundEndedConnection = nil
+		end
+
+		-- Play next song
 		if #queue > 0 then
 			playSong(queue[1])
 		else
@@ -278,9 +320,12 @@ local function playSong(entry)
 				playSong(pick)
 			end
 		end
-		
+
 		broadcastStatus()
 	end)
+
+	-- Unlock after setup complete
+	isPlayingSong = false
 end
 
 AddToQueue.OnServerEvent:Connect(function(player, songName, songId, skipVerification)
@@ -291,7 +336,12 @@ AddToQueue.OnServerEvent:Connect(function(player, songName, songId, skipVerifica
 	
 	if skipVerification then
 		if sound and sound.IsPlaying and currentPlayingUid == nil then
-			sound:Stop()
+			-- 🧹 Cleanup before playing new song
+			if soundEndedConnection then
+				soundEndedConnection:Disconnect()
+				soundEndedConnection = nil
+			end
+			pcall(function() sound:Stop() end)
 			playSong(queue[1])
 		elseif not sound or not sound.IsPlaying then
 			playSong(queue[1])
@@ -330,9 +380,14 @@ AddToQueue.OnServerEvent:Connect(function(player, songName, songId, skipVerifica
 		task.wait(1.5)
 		entry.status = "verified"
 		broadcastStatus()
-		
+
 		if sound and sound.IsPlaying and currentPlayingUid == nil then
-			sound:Stop()
+			-- 🧹 Cleanup before playing new song
+			if soundEndedConnection then
+				soundEndedConnection:Disconnect()
+				soundEndedConnection = nil
+			end
+			pcall(function() sound:Stop() end)
 			playSong(queue[1])
 		elseif not sound or not sound.IsPlaying then
 			playSong(queue[1])
@@ -345,6 +400,15 @@ end)
 SkipVote.OnServerEvent:Connect(function(player)
 	local isOwner = (player.UserId == game.CreatorId)
 	if isOwner then
+		-- 🧹 Cleanup current song before skipping
+		if soundEndedConnection then
+			soundEndedConnection:Disconnect()
+			soundEndedConnection = nil
+		end
+		if sound then
+			pcall(function() sound:Stop() end)
+		end
+
 		if currentPlayingUid then
 			removeFromQueueByUid(currentPlayingUid)
 		end
@@ -358,6 +422,15 @@ SkipVote.OnServerEvent:Connect(function(player)
 		if not table.find(skipVotes, player.UserId) then
 			table.insert(skipVotes, player.UserId)
 			if #skipVotes >= 10 then
+				-- 🧹 Cleanup current song before skipping
+				if soundEndedConnection then
+					soundEndedConnection:Disconnect()
+					soundEndedConnection = nil
+				end
+				if sound then
+					pcall(function() sound:Stop() end)
+				end
+
 				if currentPlayingUid then
 					removeFromQueueByUid(currentPlayingUid)
 				end
