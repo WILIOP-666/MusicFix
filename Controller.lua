@@ -37,10 +37,15 @@ local function setLocalVol(v)
 	v = math.clamp(tonumber(v) or 1, 0, 1)
 	gui:SetAttribute("MP2_UserVolume", v)
 	vPercent.Text = string.format("%d%%", math.floor(v * 100 + 0.5))
-	
+
+	-- 🔊 Apply volume to all ChipperMusicSound instances (with safety)
 	for _, s in ipairs(game:GetService("Workspace"):GetChildren()) do
 		if s:IsA("Sound") and s.Name == "ChipperMusicSound" then
-			s.Volume = v * 0.3
+			pcall(function()
+				if s and s.Parent then
+					s.Volume = v * 0.3
+				end
+			end)
 		end
 	end
 end
@@ -55,6 +60,19 @@ initLocalVol()
 gui:GetAttributeChangedSignal("MP2_UserVolume"):Connect(function()
 	local v = tonumber(gui:GetAttribute("MP2_UserVolume")) or 1
 	vPercent.Text = string.format("%d%%", math.floor(v * 100 + 0.5))
+end)
+
+-- 🎵 Auto-apply volume to new sounds when they're created
+game:GetService("Workspace").ChildAdded:Connect(function(child)
+	if child:IsA("Sound") and child.Name == "ChipperMusicSound" then
+		task.wait(0.1) -- Wait for sound to be fully initialized
+		local v = tonumber(gui:GetAttribute("MP2_UserVolume")) or 1
+		pcall(function()
+			if child and child.Parent then
+				child.Volume = v * 0.3
+			end
+		end)
+	end
 end)
 
 vMinus.MouseButton1Click:Connect(function()
